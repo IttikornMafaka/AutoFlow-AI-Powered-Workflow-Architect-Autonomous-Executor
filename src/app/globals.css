@@ -1,0 +1,113 @@
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; background: #100e1a; color: #faf7ff; line-height: 1.5; font-family: Inter, "Segoe UI", Tahoma, sans-serif; }
+button { cursor: pointer; }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid #ac96ff; outline-offset: 2px; }
+.topbar { min-height: 72px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 24px; border-bottom: 1px solid #302940; background: #171323; }
+.brand, .actions { display: flex; align-items: center; gap: 10px; }
+.actions { flex-wrap: wrap; }
+.brand { white-space: nowrap; font-size: 1.25rem; letter-spacing: -.03em; }
+.brand-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 11px; background: #a68cff; color: #1a102c; }
+.actions button, .delete { padding: 9px 13px; border: 1px solid #433854; border-radius: 8px; font-size: .875rem; }
+.actions button:hover { background: #302640; }
+.actions .primary { background: #b7a2ff; color: #1c1331; font-weight: 700; border-color: #b7a2ff; }
+.actions .primary:hover { background: #cbbcff; }
+.workspace { display: grid; grid-template-columns: 236px minmax(0, 1fr) 248px; min-height: calc(100dvh - 72px); }
+.library, .inspector { min-width: 0; padding: 22px 16px; background: #1a1626; }
+.library { border-right: 1px solid #302940; }
+.inspector { border-left: 1px solid #302940; }
+h2 { margin: 0 0 18px; font-size: 1.125rem; font-weight: 750; line-height: 1.3; }
+input, textarea, select { width: 100%; color: #faf7ff; background: #110e1b; border: 1px solid #67597d; border-radius: 8px; padding: 10px 11px; font: inherit; }
+input::placeholder { color: #b6a9c7; }
+.library-list { display: grid; gap: 8px; }
+.library-list button { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; gap: 10px; text-align: left; padding: 9px; border: 1px solid #493e59; border-radius: 9px; background: #241e32; color: inherit; font-family: inherit; }
+.library-list button:hover { border-color: #aa92f9; background: #2a2040; }
+.library-list strong, .library-list small { display: block; }
+.library-list strong { font-size: .9375rem; line-height: 1.25; }
+.library-list small { margin-top: 3px; color: #d7cce5; font-size: .8125rem; line-height: 1.35; }
+.plus { color: #d9c9ff; font-size: 1rem; }
+.library-icon { display: grid; place-items: center; background: #302441; border-radius: 7px; height: 32px; font-size: 1.125rem; }
+.flow-panel { display: grid; grid-template-rows: auto minmax(420px, 1fr) auto; min-width: 0; }
+.flow-title { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 16px 20px; border-bottom: 1px solid #453a56; background: #171321; }
+.flow-title h1 { font-size: 1.5rem; font-weight: 750; margin: 0; line-height: 1.2; }
+.flow-title p { margin: 4px 0 0; }
+.flow-title p, .status, .inspector-empty { color: #d4c9e2; font-size: .9375rem; }
+.canvas { position: relative; min-height: 420px; background: #110e1c; }
+.status { border-top: 1px solid #302940; padding: 10px 16px; min-height: 42px; }
+.step { position: relative; display: grid; gap: 5px; width: 210px; padding: 12px 13px; border: 1px solid #6b5a82; background: #2a2238; border-radius: 11px; box-shadow: 0 8px 22px #08060d66; }
+.step.selected { border-color: #bfaaff; box-shadow: 0 0 0 2px #bfaaff60; }
+.step-type { display: flex; align-items: center; gap: 8px; font-size: .8125rem; font-weight: 700; }
+.step strong { font-size: 1.0625rem; line-height: 1.25; overflow-wrap: anywhere; }
+.step small { color: #ded3eb; font-size: .875rem; line-height: 1.35; overflow-wrap: anywhere; }
+
+.inspector label { display: grid; gap: 7px; margin-bottom: 16px; font-size: .9375rem; }
+.inspector textarea { resize: vertical; }
+.type-label { margin-bottom: 16px; font-weight: 700; }
+.delete { color: #ffb9c4; }
+.delete:hover { background: #462339; }
+@media (max-width: 1050px) {
+  .workspace { grid-template-columns: 195px minmax(0, 1fr); }
+  .inspector { grid-column: 1 / -1; border-top: 1px solid #302940; border-left: 0; }
+}
+@media (max-width: 620px) {
+  .topbar { flex-wrap: wrap; padding: 12px; }
+  .workspace { display: flex; flex-direction: column; }
+  .library { border-right: 0; }
+  .library-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .flow-panel { grid-template-rows: auto 460px auto; }
+  .react-flow__minimap { display: none; }
+}
+
+.connection-note { color: #bfb3ce; font-size: .875rem; margin: 0 0 14px; }
+.canvas-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.canvas-actions span { color: #bfb3ce; font-size: .875rem; }
+.canvas-actions button { padding: 7px 10px; border: 1px solid #433854; border-radius: 8px; font-size: .875rem; }
+.canvas-actions button:enabled:hover { background: #302640; }
+.canvas-actions button:disabled { opacity: .45; cursor: default; }
+
+.step .edge-anchor {
+  opacity: 0;
+  width: 2px;
+  height: 2px;
+  pointer-events: none;
+}
+.react-flow__edge .workflow-edge-line {
+  stroke: #9682ce;
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: stroke 120ms, stroke-width 120ms;
+}
+.react-flow__edge:hover .workflow-edge-line,
+.react-flow__edge.selected .workflow-edge-line,
+.react-flow__edge:focus-visible .workflow-edge-line {
+  stroke: #dfd2ff;
+  stroke-width: 3;
+}
+.wire-side {
+  position: absolute;
+  z-index: 3;
+  border: 0;
+  padding: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: crosshair;
+}
+.wire-side:enabled:hover, .wire-side[aria-pressed="true"] { background: #bfaaff58; }
+.wire-side:disabled { pointer-events: none; }
+.wire-side-top, .wire-side-bottom { left: 5px; right: 5px; height: 16px; }
+.wire-side-top { top: -8px; }
+.wire-side-bottom { bottom: -8px; }
+.wire-side-left, .wire-side-right { top: 5px; bottom: 5px; width: 16px; }
+.wire-side-left { left: -8px; }
+.wire-side-right { right: -8px; }
+.library { max-height: calc(100dvh - 72px); overflow-y: auto; }
+.library-group + .library-group { margin-top: 18px; }
+.library-group h3 { margin: 0 0 8px; color: #e2d6f2; font-size: .875rem; font-weight: 700; }
+.library-group .library-list { margin-top: 0; }
+@media (max-width: 620px) {
+  .library { max-height: 42dvh; }
+}
+
+
+.actions button:disabled { opacity: .55; cursor: default; }
