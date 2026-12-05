@@ -1,9 +1,9 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useReducer, useRef, useState, type ChangeEvent } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   addEdge, Background, BaseEdge, ConnectionMode, Controls, getSmoothStepPath,
-  Handle, MarkerType, MiniMap, Position, useUpdateNodeInternals,
+  Handle, MiniMap, Position, useUpdateNodeInternals,
   ReactFlow,
   type Connection, type Edge, type EdgeChangeset, type EdgeProps, type Node, type NodeChangeset, type NodeProps,
 } from "@xyflow/react";
@@ -39,11 +39,26 @@ const libraryGroups = [
   { label: "Workflow", items: ["custom", "start", "input", "process", "output", "end"] },
 ] as const satisfies ReadonlyArray<{ label: string; items: readonly z.infer<typeof kind>[] }>;
 
+const stackCategories = {
+  frontend: "Frontend",
+  backend: "Backend",
+  language: "Language",
+  database: "Database",
+  ai: "AI",
+  infrastructure: "Infrastructure",
+  other: "Other",
+} as const;
+const stackChoiceSchema = z.object({
+  category: z.enum(["frontend", "backend", "language", "database", "ai", "infrastructure", "other"]),
+  name: z.string(),
+  reason: z.string(),
+});
+
 const stepSchema = z.object({
   id: z.string(),
   type: z.literal("aiStep"),
   position: z.object({ x: z.number(), y: z.number() }),
-  data: z.object({ kind, label: z.string(), description: z.string(), tool: z.string(), connectionMode: z.enum(["single", "multiple"]).optional() }),
+  data: z.object({ kind, label: z.string(), description: z.string(), tool: z.string(), technologyReason: z.string().optional(), recommendedStack: z.array(stackChoiceSchema).optional(), connectionMode: z.enum(["single", "multiple"]).optional() }),
 });
 const graphSchema = z.object({
   nodes: z.array(stepSchema),
@@ -56,6 +71,12 @@ const graphSchema = z.object({
   })),
 });
 type Graph = z.infer<typeof graphSchema>;
+const generatedPlanSchema = z.object({
+  summary: z.string(),
+  assumptions: z.array(z.string()),
+  draft: graphSchema,
+});
+type GeneratedPlan = z.infer<typeof generatedPlanSchema>;
 const workflowFileSchema = z.object({
   format: z.literal("autoflow.workflow"),
   version: z.literal(1),
@@ -100,22 +121,33 @@ const defaults = {
 };
 const edgeStyle = {
   type: "workflow",
-  markerEnd: { type: MarkerType.ArrowClosed, color: "#c1adf8", width: 15, height: 15 },
 };
 
 function WorkflowEdge({
-  id, source, target, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, markerEnd,
+  id, source, target, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition,
 }: EdgeProps) {
-  const { edges } = useContext(WiringContext);
-  const sharesRoute = edges.some((edge) => edge.source === target && edge.target === source);
+  const { outgoing } = useContext(WiringContext);
+  const sharesRoute = outgoing.get(target)?.has(source);
   const lane = sharesRoute ? (source < target ? 12 : -12) : 0;
   const sourceIsVertical = sourcePosition === Position.Top || sourcePosition === Position.Bottom;
   const targetIsVertical = targetPosition === Position.Top || targetPosition === Position.Bottom;
+  const targetNormal = {
+    [Position.Top]: { x: 0, y: -1 },
+    [Position.Right]: { x: 1, y: 0 },
+    [Position.Bottom]: { x: 0, y: 1 },
+    [Position.Left]: { x: -1, y: 0 },
+  }[targetPosition];
+  const anchorX = targetX + (targetIsVertical ? lane : 0);
+  const anchorY = targetY + (targetIsVertical ? 0 : lane);
+  const tipX = anchorX + targetNormal.x * 5;
+  const tipY = anchorY + targetNormal.y * 5;
+  const baseX = tipX + targetNormal.x * 10;
+  const baseY = tipY + targetNormal.y * 10;
   const [path] = getSmoothStepPath({
     sourceX: sourceX + (sourceIsVertical ? lane : 0),
     sourceY: sourceY + (sourceIsVertical ? 0 : lane),
-    targetX: targetX + (targetIsVertical ? lane : 0),
-    targetY: targetY + (targetIsVertical ? 0 : lane),
+    targetX: baseX,
+    targetY: baseY,
     sourcePosition,
     targetPosition,
     borderRadius: 18,
@@ -123,17 +155,23 @@ function WorkflowEdge({
   });
 
   return (
-    <BaseEdge
-      id={id}
-      path={path}
-      markerEnd={markerEnd}
-      interactionWidth={22}
-      className="workflow-edge-line"
-    />
+    <>
+      <BaseEdge
+        id={id}
+        path={`${path}L${tipX} ${tipY}`}
+        interactionWidth={22}
+        className="workflow-edge-line"
+      />
+      <path
+        className="workflow-edge-arrow"
+        d={`M ${tipX} ${tipY} L ${baseX - targetNormal.y * 5} ${baseY + targetNormal.x * 5} L ${baseX + targetNormal.y * 5} ${baseY - targetNormal.x * 5} Z`}
+        aria-hidden="true"
+      />
+    </>
   );
 }
 
-const edgeTypes = { workflow: WorkflowEdge };
+const edgeTypes = { workflow: memo(WorkflowEdge) };
 
 const ports = [
   { id: "top", position: Position.Top },
@@ -146,27 +184,38 @@ const ports = [
 type Side = (typeof ports)[number]["id"];
 type Endpoint = { nodeId: string; side: Side };
 
-const WiringContext = createContext<{
-  edges: Edge[];
+function indexConnections(edges: Edge[]) {
+  const anchors = new Map<string, Set<string>>();
+  const outgoing = new Map<string, Set<string>>();
+
+  function add(index: Map<string, Set<string>>, id: string, value: string) {
+    const values = index.get(id);
+    if (values) values.add(value);
+    else index.set(id, new Set([value]));
+  }
+
+  for (const edge of edges) {
+    add(anchors, edge.source, edge.sourceHandle ?? "right");
+    add(anchors, edge.target, edge.targetHandle ?? "left");
+    add(outgoing, edge.source, edge.target);
+  }
+  return { anchors, outgoing };
+}
+
+const WiringContext = createContext<ReturnType<typeof indexConnections> & {
   pending: Endpoint | null;
   choose: (endpoint: Endpoint) => void;
-}>({ edges: [], pending: null, choose: () => {} });
-
+}>({ ...indexConnections([]), pending: null, choose: () => {} });
 function StepCard({ id, data, selected }: NodeProps<Step>) {
-  const { edges, pending, choose } = useContext(WiringContext);
+  const { anchors, pending, choose } = useContext(WiringContext);
   const updateNodeInternals = useUpdateNodeInternals();
-  const anchors = new Set<string>();
-  for (const edge of edges) {
-    if (edge.source === id) anchors.add(edge.sourceHandle ?? "right");
-    if (edge.target === id) anchors.add(edge.targetHandle ?? "left");
-  }
-  const anchorKey = [...anchors].sort().join("|");
+  const anchorKey = [...anchors.get(id) ?? []].sort().join("|");
   useLayoutEffect(() => { updateNodeInternals(id); }, [anchorKey, id, updateNodeInternals]);
   const item = catalog[data.kind];
   return (
     <div className={selected ? "step selected" : "step"}>
 
-      <div className="step-type" style={{ color: item.color }}><span>{item.icon}</span>{item.label}</div>
+      <div className="step-type" style={{ "--node-color": item.color } as React.CSSProperties}><span>{item.icon}</span>{item.label}</div>
       <strong>{data.label || item.label}</strong>
       <small>{data.tool || data.description || item.detail}</small>
       {ports.map(({ id: side }) => {
@@ -183,7 +232,7 @@ function StepCard({ id, data, selected }: NodeProps<Step>) {
           />
         );
       })}
-      {[...anchors].map((anchor) => {
+      {[...anchors.get(id) ?? []].map((anchor) => {
         const [side, offset = "50"] = anchor.split(":");
         const port = ports.find((candidate) => candidate.id === side);
         if (!port) return null;
@@ -196,7 +245,7 @@ function StepCard({ id, data, selected }: NodeProps<Step>) {
   );
 }
 
-const nodeTypes = { aiStep: StepCard };
+const nodeTypes = { aiStep: memo(StepCard) };
 
 function restorePort(handle: string | null | undefined, fallback: string) {
   return handle && /^(top|right|bottom|left)(?::(?:100|[1-9]?\d))?$/.test(handle) ? handle : fallback;
@@ -204,11 +253,72 @@ function restorePort(handle: string | null | undefined, fallback: string) {
 
 type Workflow = { nodes: Step[]; edges: Edge[] };
 
+function SuggestedTech({ nodes, isDraft }: { nodes: Step[]; isDraft: boolean }) {
+  const headingId = useId();
+  const stack = nodes.flatMap((node) => node.data.recommendedStack ?? []);
+  const choices = stack.length ? stack : nodes.flatMap(({ data }) => {
+    const category = data.kind;
+    if (category !== "frontend" && category !== "backend" && category !== "database") return [];
+    const name = data.tool.trim();
+    return name ? [{ category, name, reason: data.technologyReason ?? "" }] : [];
+  }).filter((choice, index, items) =>
+    items.findIndex((item) => item.category === choice.category
+      && item.name.toLowerCase() === choice.name.toLowerCase()) === index,
+  );
+
+  return (
+    <section className="suggested-tech" aria-labelledby={headingId}>
+      <h2 id={headingId}>Suggested Tech</h2>
+      {isDraft && <p className="tech-context">Generated draft</p>}
+      {choices.length ? (
+        <div className="tech-list">
+          {Object.entries(stackCategories).map(([category, title]) => {
+            const items = choices.filter((choice) => choice.category === category);
+            if (!items.length) return null;
+            return (
+              <section key={category} className="tech-stack-category">
+                <h3>{title}</h3>
+                {items.map(({ name, reason }, index) => (
+                  <details key={name + ":" + index} className="tech-item">
+                    <summary><strong>{name}</strong></summary>
+                    {reason && <p>{reason}</p>}
+                  </details>
+                ))}
+              </section>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="inspector-empty">{isDraft ? "This draft has no stack recommendations." : "Generate a plan to see the recommended stack."}</p>
+      )}
+    </section>
+  );
+}
 export default function Home() {
   const [history, dispatch] = useReducer(workflowHistory<Workflow>, {
     past: [], current: defaults, future: [], group: null,
   });
   const { nodes, edges } = history.current;
+  const connections = useMemo(() => indexConnections(edges), [edges]);
+  const [theme, setTheme] = useState<"light" | "dark">("light");
+
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem("autoflow.theme") === "dark") setTheme("dark");
+    } catch {
+      // The editor still works when browser storage is unavailable.
+    }
+  }, []);
+
+  function toggleTheme() {
+    const next = theme === "light" ? "dark" : "light";
+    setTheme(next);
+    try {
+      window.localStorage.setItem("autoflow.theme", next);
+    } catch {
+      // Apply the theme for this session even without storage.
+    }
+  }
   const [selectedId, select] = useState<string | null>(null);
   const [message, notify] = useState("");
   const [pending, setPending] = useState<Endpoint | null>(null);
@@ -216,6 +326,11 @@ export default function Home() {
   const importInput = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const [exportingPng, setExportingPng] = useState(false);
+  const [projectBrief, setProjectBrief] = useState("");
+  const [preferredTechnologies, setPreferredTechnologies] = useState("");
+  const [generatedPlan, setGeneratedPlan] = useState<GeneratedPlan | null>(null);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [planningError, setPlanningError] = useState("");
   const selected = nodes.find((node) => node.id === selectedId);
 
   const selectedCount = nodes.filter((node) => node.selected).length
@@ -359,11 +474,21 @@ export default function Home() {
       targetHandle: endpoint.side,
     });
   }
+  const chooseSideRef = useRef(chooseSide);
+  useLayoutEffect(() => { chooseSideRef.current = chooseSide; });
+  const wiring = useMemo(() => ({
+    ...connections,
+    pending,
+    choose: (endpoint: Endpoint) => chooseSideRef.current(endpoint),
+  }), [connections, pending]);
+
   function update(field: "label" | "description" | "tool" | "connectionMode", value: string) {
     dispatch({ type: "edit", group: field === "connectionMode" ? undefined : selectedId + ":" + field, update: (current) => ({
       ...current,
       nodes: current.nodes.map((node) =>
-        node.id === selectedId ? { ...node, data: { ...node.data, [field]: value } } : node,
+        node.id === selectedId
+          ? { ...node, data: { ...node.data, [field]: value, ...(field === "tool" ? { technologyReason: undefined } : {}) } }
+          : node,
       ),
     }) });
   }
@@ -417,6 +542,37 @@ export default function Home() {
     setCanvasVersion((current) => current + 1);
   }
 
+  async function generateDraft(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const prompt = projectBrief.trim();
+    if (!prompt || isGenerating) return;
+
+    setIsGenerating(true);
+    setPlanningError("");
+    setGeneratedPlan(null);
+
+    try {
+      const response = await fetch("/api/plan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt, preferred_technologies: preferredTechnologies.trim() }),
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(typeof body?.detail === "string" ? body.detail : "Could not generate a draft.");
+      }
+      const result = generatedPlanSchema.safeParse(body);
+      if (!result.success || !isValidGraph(result.data.draft)) {
+        throw new Error("The planner returned an invalid workflow.");
+      }
+      setGeneratedPlan(result.data);
+    } catch (error) {
+      setPlanningError(error instanceof Error ? error.message : "Could not generate a draft.");
+    } finally {
+      setIsGenerating(false);
+    }
+  }
+
   function exportWorkflow() {
     try {
       const workflow = graphSchema.parse({ nodes, edges });
@@ -450,12 +606,16 @@ export default function Home() {
     }
   }
   return (
-    <main className="studio" onKeyDown={(event) => {
+    <main className="studio" data-theme={theme} onKeyDown={(event) => {
       if (event.key === "Escape" && pending) { setPending(null); notify(""); }
     }}>
       <header className="topbar">
-        <div className="brand"><span className="brand-icon">✦</span><strong>AutoFlow</strong></div>
+        <div className="brand"><span className="brand-icon">✦</span><strong>AutoFlow</strong><span className="brand-divider" aria-hidden="true" /><span className="brand-section">Workflow editor</span></div>
         <div className="actions">
+          <button type="button" onClick={toggleTheme} aria-label={theme === "light" ? "Switch to dark mode" : "Switch to light mode"}>
+            <span aria-hidden="true">{theme === "light" ? "☾ " : "☀ "}</span>
+            {theme === "light" ? "Dark mode" : "Light mode"}
+          </button>
           <input hidden ref={importInput} type="file" accept=".json,application/json" onChange={importWorkflow} />
           <button type="button" onClick={() => importInput.current?.click()}>Import JSON</button>
           <button type="button" onClick={exportWorkflow}>Export JSON</button>
@@ -475,7 +635,7 @@ export default function Home() {
                   const item = catalog[key];
                   return (
                     <button key={key} type="button" onClick={() => insert(key)}>
-                      <span className="library-icon" style={{ color: item.color }}>{item.icon}</span>
+                      <span className="library-icon" style={{ "--node-color": item.color } as React.CSSProperties}>{item.icon}</span>
                       <span><strong>{item.label}</strong><small>{item.detail}</small></span>
                       <span className="plus" aria-hidden="true">+</span>
                     </button>
@@ -487,14 +647,77 @@ export default function Home() {
         </aside>
         <section className="flow-panel" aria-label="Workflow canvas">
           <div className="flow-title"><div><h1>Document Q&A</h1><p>RAG workflow</p></div><div className="canvas-actions">
-            <span>{nodes.length} nodes · {edges.length} connections</span>
+            <span className="flow-count">{nodes.length} nodes · {edges.length} connections</span>
             <button type="button" title="Undo (Ctrl/Cmd+Z)" onClick={() => walkHistory("undo")} disabled={!canUndo}>Undo</button>
             <button type="button" title="Redo (Ctrl/Cmd+Shift+Z)" onClick={() => walkHistory("redo")} disabled={!canRedo}>Redo</button>
             <button type="button" onClick={selectAll} disabled={!nodes.length && !edges.length}>Select all</button>
             <button type="button" onClick={deleteSelection} disabled={!selectedCount}>Delete selected</button>
-          </div></div>
+          </div>
+          <form className="planner" onSubmit={generateDraft}>
+            <label htmlFor="project-brief">Describe your project</label>
+            <textarea
+              id="project-brief"
+              rows={3}
+              maxLength={2000}
+              value={projectBrief}
+              onChange={(event) => setProjectBrief(event.target.value)}
+              placeholder="Example: Build a meeting room booking app with sign-in and conflict checks."
+            />
+            <label htmlFor="preferred-technologies">Preferred technologies <span>(optional)</span></label>
+            <input
+              id="preferred-technologies"
+              maxLength={500}
+              value={preferredTechnologies}
+              onChange={(event) => setPreferredTechnologies(event.target.value)}
+              placeholder="Example: Next.js, FastAPI, PostgreSQL"
+              aria-describedby="technology-help"
+            />
+            <p id="technology-help" className="planner-help">Leave blank to let AI suggest a stack.</p>
+            <div className="planner-actions">
+              <button type="submit" disabled={isGenerating || !projectBrief.trim()}>
+                {isGenerating ? "Generating…" : "Generate with AI"}
+              </button>
+              <span role="status">{isGenerating ? "Planning your workflow…" : ""}</span>
+            </div>
+            {planningError && <p role="alert" className="planner-error">{planningError}</p>}
+            <div className="suggested-tech-inline">
+              <SuggestedTech nodes={generatedPlan?.draft.nodes ?? nodes} isDraft={generatedPlan !== null} />
+            </div>
+            {generatedPlan && (
+              <section className="planner-draft" aria-label="Generated workflow draft">
+                <p>{generatedPlan.summary}</p>
+                <details>
+                  <summary>{generatedPlan.draft.nodes.length} tasks · {generatedPlan.draft.edges.length} connections</summary>
+                  <ul>{generatedPlan.draft.nodes.map((node) => (
+                    <li key={node.id}>
+                      {node.data.label}
+                      {node.data.tool && <span className="planner-tool">{node.data.tool}</span>}
+                      {node.data.description && (
+                        <div className="planner-task-detail">{node.data.description}</div>
+                      )}
+                    </li>
+                  ))}</ul>
+                </details>
+                {generatedPlan.assumptions.length > 0 && (
+                  <details>
+                    <summary>Assumptions</summary>
+                    <ul>{generatedPlan.assumptions.map((item, index) => <li key={index}>{item}</li>)}</ul>
+                  </details>
+                )}
+                <div className="planner-actions">
+                  <button type="button" onClick={() => {
+                    openGraph(generatedPlan.draft);
+                    setGeneratedPlan(null);
+                    notify("AI draft applied.");
+                  }}>Apply draft</button>
+                  <button type="button" className="planner-secondary" onClick={() => setGeneratedPlan(null)}>Cancel</button>
+                </div>
+              </section>
+            )}
+          </form>
+          </div>
           <div className="canvas" ref={canvasRef}>
-            <WiringContext.Provider value={{ edges, pending, choose: chooseSide }}>
+            <WiringContext.Provider value={wiring}>
             <ReactFlow key={canvasVersion} nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
               onNodesChange={changeNodes} onEdgesChange={changeEdges}
               onBeforeDelete={async ({ nodes: removedNodes, edges: removedEdges }) => {
@@ -505,8 +728,9 @@ export default function Home() {
               onNodeClick={(_, node) => select(node.id)}
               onPaneClick={() => { select(null); setPending(null); notify(""); }} onSelectionStart={() => { select(null); notify(""); }}
               selectionOnDrag panOnDrag={[1, 2]} deleteKeyCode={["Backspace", "Delete"]}
-              edgesReconnectable={false} defaultEdgeOptions={edgeStyle} className="dark" fitView fitViewOptions={{ padding: 0.12, maxZoom: 1 }}>
-              <Background gap={24} size={1.4} color="#302b45" />
+              edgesReconnectable={false} className={theme === "dark" ? "dark" : undefined}
+              defaultEdgeOptions={edgeStyle} fitView fitViewOptions={{ padding: 0.12, maxZoom: 1 }}>
+              <Background gap={24} size={1.4} color={theme === "dark" ? "#353f55" : "#c4ccda"} />
               <Controls showInteractive={false} />
               <MiniMap pannable zoomable nodeColor={(node) => catalog[node.data.kind as Step["data"]["kind"]].color} />
             </ReactFlow>
@@ -515,9 +739,10 @@ export default function Home() {
           <div className="status" role="status">{message || "Click a side of the source node, then a side of the destination node. Drag on empty canvas to select multiple nodes."}</div>
         </section>
         <aside className="inspector">
+          <SuggestedTech nodes={generatedPlan?.draft.nodes ?? nodes} isDraft={generatedPlan !== null} />
           <h2>Node Inspector</h2>
           {selected ? <>
-            <p className="type-label" style={{ color: catalog[selected.data.kind].color }}>{catalog[selected.data.kind].label}</p>
+            <p className="type-label" style={{ "--node-color": catalog[selected.data.kind].color } as React.CSSProperties}>{catalog[selected.data.kind].label}</p>
             <label>Node name<input value={selected.data.label} onBlur={() => dispatch({ type: "finish" })} onChange={(event) => update("label", event.target.value)} /></label>
             <label>Tool or model<input value={selected.data.tool} onBlur={() => dispatch({ type: "finish" })} onChange={(event) => update("tool", event.target.value)} /></label>
             <label>Description<textarea rows={5} value={selected.data.description} onBlur={() => dispatch({ type: "finish" })} onChange={(event) => update("description", event.target.value)} /></label>

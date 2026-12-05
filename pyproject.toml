@@ -1,0 +1,10 @@
+[dependency-groups]
+dev = [
+    "langgraph>=1.2.25",
+    "fastapi",
+    "uvicorn",
+    "httpx",
+    "python-dotenv",
+    "pydantic>=2",
+    "openai>=3.65.0",
+]
