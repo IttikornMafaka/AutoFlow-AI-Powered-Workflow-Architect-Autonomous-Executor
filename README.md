@@ -1,4 +1,4 @@
-<<<<<<< HEAD
+
 # AutoFlow
 
 AutoFlow turns a project brief into an editable implementation plan. It designs the architecture, recommends a technology stack, and lays out tasks and dependencies on a React Flow canvas. Each generated task includes a deliverable and a check for completion.
