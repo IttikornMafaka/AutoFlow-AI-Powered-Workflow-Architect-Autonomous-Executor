@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # AutoFlow
 
 AutoFlow turns a project brief into an editable implementation plan. It designs the architecture, recommends a technology stack, and lays out tasks and dependencies on a React Flow canvas. Each generated task includes a deliverable and a check for completion.
@@ -65,6 +66,8 @@ npm run dev
 Open [AutoFlow](http://localhost:3000). To check Python separately, open [FastAPI docs](http://127.0.0.1:8001/docs) or request [GET /health](http://127.0.0.1:8001/health). A successful health response confirms the planner is configured. Testing **Generate with AI** exercises the actual model call.
 
 ## Environment variables
+=======
+>>>>>>> 89399f5fa7f07f7e1832583863421e057b2d9121
 
 | Variable | Process | Default or purpose |
 | --- | --- | --- |
